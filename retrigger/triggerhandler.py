@@ -1,7 +1,6 @@
 import asyncio
 import functools
 import multiprocessing as mp
-import os
 import random
 import string
 from copy import copy
@@ -49,10 +48,10 @@ _ = Translator("ReTrigger", __file__)
 RE_CTX: re.Pattern = re.compile(r"{([^}]+)\}")
 RE_POS: re.Pattern = re.compile(r"{((\d+)[^.}]*(\.[^:}]+)?[^}]*)\}")
 LINK_REGEX: re.Pattern = re.compile(
-    r"(http[s]?:\/\/[^\"\']*\.(?:png|jpg|jpeg|gif|mp3|mp4|webp)).*", flags=re.I
+    r"(http[s]?:\/\/[^\"\']*\.(?:png|jpg|jpeg|gif|mp3|mp4|webp)).*", flags=re.IGNORECASE
 )
 IMAGE_REGEX: re.Pattern = re.compile(
-    r"(?:(?:https?):\/\/)?[\w\/\-?=%.]+\.(?:png|jpg|jpeg|webp)+", flags=re.I
+    r"(?:(?:https?):\/\/)?[\w\/\-?=%.]+\.(?:png|jpg|jpeg|webp)+", flags=re.IGNORECASE
 )
 
 
@@ -74,9 +73,7 @@ class TriggerHandler(ReTriggerMixin):
             return True
         if await self.bot.is_owner(author):
             return True
-        if author is author.guild.owner and TriggerResponse.mock not in trigger.response_type:
-            return True
-        return False
+        return author is author.guild.owner and TriggerResponse.mock not in trigger.response_type
 
     async def can_enable_or_disable(self, author: discord.Member, trigger: Trigger) -> bool:
         if TriggerResponse.mock in trigger.response_type:
@@ -99,9 +96,7 @@ class TriggerHandler(ReTriggerMixin):
             return True
         if await self.bot.is_admin(member):
             return True
-        if await self.bot.is_mod(member):
-            return True
-        return False
+        return await self.bot.is_mod(member)
 
     async def make_guild_folder(self, directory) -> None:
         if not directory.is_dir():
@@ -112,7 +107,7 @@ class TriggerHandler(ReTriggerMixin):
         self, attachment: discord.Attachment, guild: discord.Guild
     ) -> Optional[str]:
         seed = "".join(random.sample(string.ascii_uppercase + string.digits, k=5))
-        filename = "{}-{}".format(seed, attachment.filename)
+        filename = f"{seed}-{attachment.filename}"
         directory = cog_data_path(self).joinpath(str(guild.id))
         file_path = cog_data_path(self).joinpath(str(guild.id), str(filename))
         await self.make_guild_folder(directory)
@@ -125,15 +120,17 @@ class TriggerHandler(ReTriggerMixin):
             return None
         seed = "".join(random.sample(string.ascii_uppercase + string.digits, k=5))
         filename = good_image_url.group(1).split("/")[-1]
-        filename = "{}-{}".format(seed, filename)
+        filename = f"{seed}-{filename}"
         directory = cog_data_path(self).joinpath(str(guild.id))
         file_path = cog_data_path(self).joinpath(str(guild.id), str(filename))
         await self.make_guild_folder(directory)
-        async with aiohttp.ClientSession() as session:
-            async with session.get(good_image_url.group(0)) as resp:
-                test = await resp.read()
-                with open(file_path, "wb") as f:
-                    f.write(test)
+        headers = {"User-Agent": "Trusty-Cogs ReTrigger on Red-DiscordBot"}
+        async with aiohttp.ClientSession(headers=headers) as session, session.get(
+            good_image_url.group(0)
+        ) as resp:
+            test = await resp.read()
+            with open(file_path, "wb") as f:
+                f.write(test)
         return filename
 
     async def wait_for_image(self, ctx: commands.Context) -> Optional[discord.Message]:
@@ -177,13 +174,13 @@ class TriggerHandler(ReTriggerMixin):
                         files.append(await self.save_image_location(a.url, ctx.guild))
                         await msg.add_reaction("✅")
                     except Exception:
-                        pass
+                        log.exception("Error saving file for multi image trigger.")
                 if link:
                     try:
                         files.append(await self.save_image_location(link.group(0), ctx.guild))
                         await msg.add_reaction("✅")
                     except Exception:
-                        pass
+                        log.exception("Error saving link file for multi image trigger.")
         return files
 
     async def wait_for_multiple_responses(self, ctx: commands.Context) -> List[discord.Message]:
@@ -427,9 +424,8 @@ class TriggerHandler(ReTriggerMixin):
                 continue
             if edit and not trigger.check_edits:
                 continue
-            if trigger.chance:
-                if random.randint(0, trigger.chance) != 0:
-                    continue
+            if trigger.chance and random.randint(1, trigger.chance) != 1:
+                continue
             if trigger.nsfw and not channel.is_nsfw():
                 continue
 
@@ -454,14 +450,15 @@ class TriggerHandler(ReTriggerMixin):
                 )
                 continue
 
-            if any(r.is_automod for r in trigger.response_type):
-                if await self.bot.is_automod_immune(message):
-                    log.debug(
-                        "ReTrigger: %r is immune from automated actions %r",
-                        author,
-                        trigger,
-                    )
-                    continue
+            if any(
+                r.is_automod for r in trigger.response_type
+            ) and await self.bot.is_automod_immune(message):
+                log.debug(
+                    "ReTrigger: %r is immune from automated actions %r",
+                    author,
+                    trigger,
+                )
+                continue
             if TriggerResponse.delete in trigger.response_type:
                 if channel_perms.manage_messages or is_mod:
                     log.debug(
@@ -517,7 +514,6 @@ class TriggerHandler(ReTriggerMixin):
                         channel.id,
                         message.id,
                     )
-                    pass
             if trigger.read_embeds and len(message.embeds) > 0:
                 content += "\n".join(
                     self.convert_embed_to_string(embed, index)
@@ -601,11 +597,10 @@ class TriggerHandler(ReTriggerMixin):
         good_image_url = IMAGE_REGEX.findall(message.content)
         for link in good_image_url:
             temp = BytesIO()
-            async with aiohttp.ClientSession() as session:
-                async with session.get(link) as resp:
-                    data = await resp.read()
-                    temp.write(data)
-                    temp.seek(0)
+            async with aiohttp.ClientSession() as session, session.get(link) as resp:
+                data = await resp.read()
+                temp.write(data)
+                temp.seek(0)
             task = functools.partial(pytesseract.image_to_string, Image.open(temp))
             loop = asyncio.get_running_loop()
             new_task = loop.run_in_executor(None, task)
@@ -700,35 +695,36 @@ class TriggerHandler(ReTriggerMixin):
                     trigger,
                 )
 
-        if isinstance(channel, discord.TextChannel):
+        if (
+            isinstance(channel, discord.TextChannel)
+            and trigger.thread.public is not None
+            and own_permissions.send_messages_in_threads
+            and trigger.thread.name
+        ):
             # currently only text channels are capable of creating threads from
             # a message being sent. Forum Chanels can't have sent messages by
             # design and therefore we can't automatically make a thread in them.
-            if (
-                trigger.thread.public is not None
-                and own_permissions.send_messages_in_threads
-                and trigger.thread.name
-            ):
-                thread_name = await self.convert_parms(message, trigger.thread.name, trigger, find)
-                if trigger.thread.public is True and own_permissions.create_public_threads:
-                    channel = await channel.create_thread(
-                        name=thread_name[:100], message=message, reason=reason
-                    )
-                elif trigger.thread.public is False and own_permissions.create_private_threads:
-                    channel = await channel.create_thread(
-                        name=thread_name[:100],
-                        invitable=trigger.thread.invitable,
-                        reason=reason,
-                    )
-                    if trigger.thread.invitable or (
-                        trigger.thread.invitable is False and own_permissions.manage_messages
-                    ):
-                        try:
-                            await channel.add_user(author)
-                        except Exception:
-                            log.exception(
-                                "ReTrigger encountered an error adding a user to a private thread."
-                            )
+
+            thread_name = await self.convert_parms(message, trigger.thread.name, trigger, find)
+            if trigger.thread.public is True and own_permissions.create_public_threads:
+                channel = await channel.create_thread(
+                    name=thread_name[:100], message=message, reason=reason
+                )
+            elif trigger.thread.public is False and own_permissions.create_private_threads:
+                channel = await channel.create_thread(
+                    name=thread_name[:100],
+                    invitable=trigger.thread.invitable,
+                    reason=reason,
+                )
+                if trigger.thread.invitable or (
+                    trigger.thread.invitable is False and own_permissions.manage_messages
+                ):
+                    try:
+                        await channel.add_user(author)
+                    except Exception:
+                        log.exception(
+                            "ReTrigger encountered an error adding a user to a private thread."
+                        )
         if (
             TriggerResponse.resize in trigger.response_type
             and own_permissions.attach_files
@@ -750,13 +746,13 @@ class TriggerHandler(ReTriggerMixin):
                 await channel.send(file=file)
             except discord.errors.Forbidden:
                 log.debug(
-                    "Retrigger encountered an error in %r with trigger %r",
+                    "Retrigger encountered an error sending a file in %r with trigger %r",
                     guild,
                     trigger,
                 )
             except Exception:
                 log.exception(
-                    "Retrigger encountered an error in %r with trigger %r",
+                    "Retrigger encountered an error sending a file in %r with trigger %r",
                     guild,
                     trigger,
                 )
@@ -783,27 +779,30 @@ class TriggerHandler(ReTriggerMixin):
                     await author.edit(nick=response[:32], reason=reason)
                 except discord.errors.Forbidden:
                     log.debug(
-                        "Retrigger encountered an error in %r with trigger %r",
+                        "Retrigger encountered an error changing nicknames in %r with trigger %r",
                         guild,
                         trigger,
                     )
                 except Exception:
                     log.exception(
-                        "Retrigger encountered an error in %r with trigger %r",
+                        "Retrigger encountered an error changing nicknames in %r with trigger %r",
                         guild,
                         trigger,
                     )
 
-        if TriggerResponse.publish in trigger.response_type and own_permissions.manage_messages:
-            if channel.is_news():
-                try:
-                    await message.publish()
-                except Exception:
-                    log.exception(
-                        "Retrigger encountered an error in %r with trigger %r",
-                        guild,
-                        trigger,
-                    )
+        if (
+            TriggerResponse.publish in trigger.response_type
+            and own_permissions.manage_messages
+            and channel.is_news()
+        ):
+            try:
+                await message.publish()
+            except Exception:
+                log.exception(
+                    "Retrigger encountered an error publishing a message in %r with trigger %r",
+                    guild,
+                    trigger,
+                )
 
         if TriggerResponse.text in trigger.response_type and own_permissions.send_messages:
             await channel.typing()
@@ -831,13 +830,13 @@ class TriggerHandler(ReTriggerMixin):
                 )
             except discord.errors.Forbidden:
                 log.debug(
-                    "Retrigger encountered an error in %r with trigger %r",
+                    "Retrigger encountered an error sending a message in %r with trigger %r",
                     guild,
                     trigger,
                 )
             except Exception:
                 log.exception(
-                    "Retrigger encountered an error in %r with trigger %r",
+                    "Retrigger encountered an error sending a message in %r with trigger %r",
                     guild,
                     trigger,
                 )
@@ -863,13 +862,13 @@ class TriggerHandler(ReTriggerMixin):
                 )
             except discord.errors.Forbidden:
                 log.debug(
-                    "Retrigger encountered an error in %r with trigger %r",
+                    "Retrigger encountered an error sending random text in %r with trigger %r",
                     guild,
                     trigger,
                 )
             except Exception:
                 log.exception(
-                    "Retrigger encountered an error in %r with trigger %r",
+                    "Retrigger encountered an error sending random text in %r with trigger %r",
                     guild,
                     trigger,
                 )
@@ -899,13 +898,13 @@ class TriggerHandler(ReTriggerMixin):
                 )
             except discord.errors.Forbidden:
                 log.debug(
-                    "Retrigger encountered an error in %r with trigger %r",
+                    "Retrigger encountered an error sending an image in %r with trigger %r",
                     guild,
                     trigger,
                 )
             except Exception:
                 log.exception(
-                    "Retrigger encountered an error in %r with trigger %r",
+                    "Retrigger encountered an error sending an image in %r with trigger %r",
                     guild,
                     trigger,
                 )
@@ -937,13 +936,13 @@ class TriggerHandler(ReTriggerMixin):
                 )
             except discord.errors.Forbidden:
                 log.debug(
-                    "Retrigger encountered an error in %r with trigger %r",
+                    "Retrigger encountered an error sending a random image in %r with trigger %r",
                     guild,
                     trigger,
                 )
             except Exception:
                 log.exception(
-                    "Retrigger encountered an error in %r with trigger %r",
+                    "Retrigger encountered an error sending a random image in %r with trigger %r",
                     guild,
                     trigger,
                 )
@@ -962,13 +961,13 @@ class TriggerHandler(ReTriggerMixin):
                 await author.send(response, allowed_mentions=trigger.allowed_mentions())
             except discord.errors.Forbidden:
                 log.debug(
-                    "Retrigger encountered an error in %r with trigger %r",
+                    "Retrigger encountered an error dming a user in %r with trigger %r",
                     guild,
                     trigger,
                 )
             except Exception:
                 log.exception(
-                    "Retrigger encountered an error in %r with trigger %r",
+                    "Retrigger encountered an error dming a user in %r with trigger %r",
                     guild,
                     trigger,
                 )
@@ -989,7 +988,7 @@ class TriggerHandler(ReTriggerMixin):
                     trigger_author = await self.bot.fetch_user(trigger.author)
                 except Exception:
                     log.exception(
-                        "Retrigger encountered an error in %r with trigger %r",
+                        "Retrigger encountered an error dming an author in %r with trigger %r",
                         guild,
                         trigger,
                     )
@@ -998,13 +997,13 @@ class TriggerHandler(ReTriggerMixin):
             except discord.errors.Forbidden:
                 trigger.enabled = False
                 log.debug(
-                    "Retrigger encountered an error in %r with trigger %r",
+                    "Retrigger encountered an error dming an author in %r with trigger %r",
                     guild,
                     trigger,
                 )
             except Exception:
                 log.exception(
-                    "Retrigger encountered an error in %r with trigger %r",
+                    "Retrigger encountered an error dming an author in %r with trigger %r",
                     guild,
                     trigger,
                 )
@@ -1015,13 +1014,13 @@ class TriggerHandler(ReTriggerMixin):
                     await message.add_reaction(emoji)
                 except (discord.errors.Forbidden, discord.errors.NotFound):
                     log.debug(
-                        "Retrigger encountered an error in %r with trigger %r",
+                        "Retrigger encountered an error adding a reaction in %r with trigger %r",
                         guild,
                         trigger,
                     )
                 except Exception:
                     log.exception(
-                        "Retrigger encountered an error in %r with trigger %r",
+                        "Retrigger encountered an error adding a reaction in %r with trigger %r",
                         guild,
                         trigger,
                     )
@@ -1037,13 +1036,13 @@ class TriggerHandler(ReTriggerMixin):
                         await self.modlog_action(message, trigger, find, _("Added Role"))
                 except discord.errors.Forbidden:
                     log.debug(
-                        "Retrigger encountered an error in %r with trigger %r",
+                        "Retrigger encountered an error adding a role in %r with trigger %r",
                         guild,
                         trigger,
                     )
                 except Exception:
                     log.exception(
-                        "Retrigger encountered an error in %r with trigger %r",
+                        "Retrigger encountered an error adding a role in %r with trigger %r",
                         guild,
                         trigger,
                     )
@@ -1059,13 +1058,13 @@ class TriggerHandler(ReTriggerMixin):
                         await self.modlog_action(message, trigger, find, _("Removed Role"))
                 except discord.errors.Forbidden:
                     log.debug(
-                        "Retrigger encountered an error in %r with trigger %r",
+                        "Retrigger encountered an error removing a role in %r with trigger %r",
                         guild,
                         trigger,
                     )
                 except Exception:
                     log.exception(
-                        "Retrigger encountered an error in %r with trigger %r",
+                        "Retrigger encountered an error removing a role in %r with trigger %r",
                         guild,
                         trigger,
                     )
@@ -1080,30 +1079,35 @@ class TriggerHandler(ReTriggerMixin):
                     await author.kick(reason=reason)
                     if await self.config.guild(guild).kick_logs():
                         await self.modlog_action(message, trigger, find, _("Kicked"))
-                    else:
-                        try:
-                            await modlog.create_case(
-                                self.bot,
-                                guild,
-                                message.created_at,
-                                "kick",
-                                author,
-                                discord.Object(id=trigger.author),
-                                reason,
-                            )
-                        except Exception:
-                            pass
+
                 except discord.errors.Forbidden:
                     log.debug(
-                        "Retrigger encountered an error in %r with trigger %r",
+                        "Retrigger encountered an error kicking a member in %r with trigger %r",
                         guild,
                         trigger,
                     )
                 except Exception:
                     log.exception(
-                        "Retrigger encountered an error in %r with trigger %r",
+                        "Retrigger encountered an error kicking a member in %r with trigger %r",
                         guild,
                         trigger,
+                    )
+                try:
+                    # Always include Red's modlog case if possible on a kick
+                    await modlog.create_case(
+                        self.bot,
+                        guild,
+                        message.created_at,
+                        "kick",
+                        author,
+                        discord.Object(id=trigger.author),
+                        reason,
+                    )
+                except (ValueError, RuntimeError, TypeError):
+                    log.exception(
+                        "ReTrigger could not create modlog case for kicking %s in guild %s",
+                        author,
+                        guild,
                     )
 
         if TriggerResponse.ban in trigger.response_type and own_permissions.ban_members:
@@ -1116,23 +1120,36 @@ class TriggerHandler(ReTriggerMixin):
                     await author.ban(reason=reason, delete_message_days=trigger.delete_days)
                     if await self.config.guild(guild).ban_logs():
                         await self.modlog_action(message, trigger, find, _("Banned"))
-                    else:
-                        try:
-                            await modlog.create_case(
-                                self.bot,
-                                guild,
-                                message.created_at,
-                                "ban",
-                                author,
-                                discord.Object(id=trigger.author),
-                                reason,
-                            )
-                        except Exception:
-                            pass
+
                 except discord.errors.Forbidden:
-                    log.debug("Discord forbidden error when banning %s", author, exc_info=True)
+                    log.debug(
+                        "Retrigger encountered a Forbidden error banning a member in %r with trigger %r",
+                        guild,
+                        trigger,
+                    )
                 except Exception:
-                    log.error("Exception when banning %s", author, exc_info=True)
+                    log.exception(
+                        "Retrigger encountered an error banning a member in %r with trigger %r",
+                        guild,
+                        trigger,
+                    )
+                try:
+                    # Always include Red's Modlog case in a ban if possible
+                    await modlog.create_case(
+                        self.bot,
+                        guild,
+                        message.created_at,
+                        "ban",
+                        author,
+                        discord.Object(id=trigger.author),
+                        reason,
+                    )
+                except (ValueError, RuntimeError, TypeError):
+                    log.exception(
+                        "ReTrigger could not create modlog case for banning %s in guild %s",
+                        author,
+                        guild,
+                    )
 
         if TriggerResponse.command in trigger.response_type:
             if trigger.multi_payload:
@@ -1192,19 +1209,19 @@ class TriggerHandler(ReTriggerMixin):
                     await self.modlog_action(message, trigger, find, _("Deleted Message"))
             except discord.errors.NotFound:
                 log.debug(
-                    "Retrigger encountered an error in %r with trigger %r",
+                    "Retrigger encountered an error deleting a missing message in %r with trigger %r",
                     guild,
                     trigger,
                 )
             except discord.errors.Forbidden:
                 log.debug(
-                    "Retrigger encountered an error in %r with trigger %r",
+                    "Retrigger encountered an error forbidden from deleting a message in %r with trigger %r",
                     guild,
                     trigger,
                 )
             except Exception:
                 log.exception(
-                    "Retrigger encountered an error in %r with trigger %r",
+                    "Retrigger encountered an error deleting a message in %r with trigger %r",
                     guild,
                     trigger,
                 )
@@ -1377,33 +1394,31 @@ class TriggerHandler(ReTriggerMixin):
     async def remove_trigger(self, guild_id: int, trigger_name: str) -> bool:
         """Returns true or false if the trigger was removed"""
         async with self.config.guild_from_id(int(guild_id)).trigger_list() as trigger_list:
-            for triggers in trigger_list:
-                # trigger = Trigger.from_json(trigger_list[triggers])
-                if triggers == trigger_name:
-                    if trigger_list[triggers]["image"] is not None:
-                        image = trigger_list[triggers]["image"]
-                        if isinstance(image, list):
-                            for i in image:
-                                path = str(cog_data_path(self)) + f"/{guild_id}/{i}"
-                                try:
-                                    os.remove(path)
-                                except Exception:
-                                    log.error(
-                                        "Error deleting saved image in %s",
-                                        guild_id,
-                                        exc_info=True,
-                                    )
-                        else:
-                            path = str(cog_data_path(self)) + f"/{guild_id}/{image}"
-                            try:
-                                os.remove(path)
-                            except Exception:
-                                log.error(
-                                    "Error deleting saved image in %s",
-                                    guild_id,
-                                    exc_info=True,
-                                )
-                    del trigger_list[triggers]
-                    del self.triggers[guild_id][trigger_name]
-                    return True
+            if trigger_name not in trigger_list:
+                log.info("Trigger %s was not found in guild %s config.")
+                return False
+
+            trigger_data = trigger_list[trigger_name]
+            image_data = trigger_data.get("image")
+
+            if image_data is not None:
+                image_ids = image_data if isinstance(image_data, list) else [image_data]
+                base_dir = cog_data_path(self)
+
+                for img_id in image_ids:
+                    file_path = base_dir / str(guild_id) / str(img_id)
+                    try:
+                        if file_path.exists():
+                            file_path.unlink()
+                    except Exception:
+                        log.exception("Error deleting saved image in %s", guild_id)
+
+            try:
+                del trigger_list[trigger_name]
+                if guild_id in self.triggers:
+                    self.triggers[guild_id].pop(trigger_name, None)
+                return True
+            except Exception:
+                log.exception("Error deleting trigger %s in %s", trigger_name, guild_id)
+
         return False

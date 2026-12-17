@@ -19,6 +19,7 @@ from .converters import (
     MentionStyle,
     MultiFlags,
     Trigger,
+    TriggerCooldown,
     TriggerExists,
     TriggerResponse,
     TriggerStarExists,
@@ -66,7 +67,7 @@ def wrapped_additional_help():
 
     def decorator(func):
         old = func.__doc__ or ""
-        setattr(func, "__doc__", old.strip() + added_doc)
+        func.__doc__ = old.strip() + added_doc
         return func
 
     return decorator
@@ -77,8 +78,6 @@ class CompositeMetaClass(type(commands.Cog), type(ABC)):
     This allows the metaclass used for proper type detection to
     coexist with discord.py's metaclass
     """
-
-    pass
 
 
 @cog_i18n(_)
@@ -95,7 +94,7 @@ class ReTrigger(
     """
 
     __author__ = ["TrustyJAID"]
-    __version__ = "2.29.2"
+    __version__ = "2.29.4"
 
     def __init__(self, bot):
         super().__init__()
@@ -216,7 +215,6 @@ class ReTrigger(
                 await ctx.response.send_message(msg)
         else:
             await ctx.send(msg)
-        return
 
     async def _no_multi(self, ctx: Union[commands.Context, discord.Interaction]):
         msg = _("You cannot edit multi triggers response.")
@@ -525,12 +523,11 @@ class ReTrigger(
         msg = _("Cooldown of {time}s per {style} set for Trigger `{name}`.")
         if style in ["user", "member"]:
             style = "author"
-        if style in ["guild", "server"]:
-            cooldown = {"time": time, "style": style, "last": 0}
-        else:
-            cooldown = {"time": time, "style": style, "last": []}
+
+        cooldown = TriggerCooldown(style=style, time=time, last=0, entries={})
+
         if time <= 0:
-            cooldown = {}
+            cooldown = None
             msg = _("Cooldown for Trigger `{name}` reset.")
         # trigger.modify("cooldown", cooldown, ctx.author, ctx.message.id)
         trigger.cooldown = cooldown
@@ -1207,8 +1204,7 @@ class ReTrigger(
         if type(trigger) is str:
             return await self._no_trigger(ctx, trigger)
 
-        if chance < 0:
-            chance = 0
+        chance = max(chance, 0)
         # trigger.chance = chance
         trigger.modify("chance", chance, ctx.author, ctx.message.id)
         async with self.config.guild(ctx.guild).trigger_list() as trigger_list:
@@ -1521,8 +1517,7 @@ class ReTrigger(
             )
             return
         else:
-            if timeout < 1:
-                timeout = 1
+            timeout = max(timeout, 1)
             await self.config.trigger_timeout.set(timeout)
             self.trigger_timeout = timeout
             await ctx.send(_("Regex search timeout set to {timeout}").format(timeout=timeout))
@@ -1627,9 +1622,12 @@ class ReTrigger(
             if not ctx.author.guild_permissions.administrator:
                 await ctx.send(_("You are not authorized to delete this trigger."))
                 return
-        await self.remove_trigger(ctx.guild.id, trigger.name)
+        deleted = await self.remove_trigger(ctx.guild.id, trigger.name)
         # await self.remove_trigger_from_cache(ctx.guild.id, trigger)
-        msg = _("Trigger `{trigger}` removed.").format(trigger=trigger.name)
+        msg = _("There was an issue deleting trigger `{trigger}`.").format(trigger=trigger.name)
+        if deleted:
+            msg = _("Trigger `{trigger}` removed.").format(trigger=trigger.name)
+
         await ctx.send(msg)
 
     @retrigger.command()
